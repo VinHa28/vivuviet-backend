@@ -50,7 +50,8 @@ const eventSchema = new mongoose.Schema(
 );
 
 // Middleware: Cập nhật trạng thái dựa trên ngày
-eventSchema.pre("save", function (next) {
+// Mongoose 9 không còn truyền `next` vào pre-hook: hook đồng bộ chỉ cần return.
+eventSchema.pre("save", function () {
     const now = new Date();
     if (now < this.startDate) {
         this.status = "upcoming";
@@ -59,7 +60,6 @@ eventSchema.pre("save", function (next) {
     } else {
         this.status = "active";
     }
-    next();
 });
 
 // Index để tìm kiếm nhanh
