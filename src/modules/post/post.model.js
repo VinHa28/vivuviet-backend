@@ -28,6 +28,7 @@ const postSchema = new mongoose.Schema(
       enum: ["pending", "approved", "rejected"],
       default: "pending",
     },
+    rejectionReason: String,
     postedDate: Date,
     gallery: [
       {

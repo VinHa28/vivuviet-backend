@@ -1,4 +1,14 @@
 import eventModel from "./event.model.js";
+import { uploadToCloudinary } from "../../middlewares/uploadMiddleware.js";
+
+// Ảnh sự kiện: ưu tiên file upload (multipart field `image`), nếu không thì dùng URL trong body.
+const resolveImage = async (req) => {
+    if (req.file) {
+        const result = await uploadToCloudinary(req.file.buffer, "vivuviet/events");
+        return result.secure_url;
+    }
+    return req.body.image;
+};
 
 /**
  * Lấy tất cả sự kiện với lọc theo tháng
@@ -10,9 +20,10 @@ export const getAllEvents = async (req, res) => {
 
         let filter = {};
 
+        // isActive=all (admin) lấy cả sự kiện đã ẩn
         if (isActive === "false") {
             filter.isActive = false;
-        } else {
+        } else if (isActive !== "all") {
             filter.isActive = true;
         }
 
@@ -85,8 +96,9 @@ export const getEventById = async (req, res) => {
  */
 export const createEvent = async (req, res) => {
     try {
-        const { title, description, image, startDate, endDate, location } =
+        const { title, description, startDate, endDate, location } =
             req.body;
+        const image = await resolveImage(req);
 
         // Validation
         if (!title || !description || !image || !startDate || !endDate || !location) {
@@ -136,43 +148,38 @@ export const createEvent = async (req, res) => {
  */
 export const updateEvent = async (req, res) => {
     try {
-        const { id } = req.params;
-        const { title, description, image, startDate, endDate, location, status, isActive } =
-            req.body;
-
-        // Validation cho dates nếu được cập nhật
-        if (startDate && endDate) {
-            const start = new Date(startDate);
-            const end = new Date(endDate);
-            if (end <= start) {
-                return res.status(400).json({
-                    success: false,
-                    message: "Ngày kết thúc phải sau ngày bắt đầu",
-                });
-            }
-        }
-
-        const event = await eventModel.findByIdAndUpdate(
-            id,
-            {
-                ...(title && { title }),
-                ...(description && { description }),
-                ...(image && { image }),
-                ...(startDate && { startDate: new Date(startDate) }),
-                ...(endDate && { endDate: new Date(endDate) }),
-                ...(location && { location }),
-                ...(status && { status }),
-                ...(isActive !== undefined && { isActive }),
-            },
-            { new: true, runValidators: true }
-        );
-
+        const event = await eventModel.findById(req.params.id);
         if (!event) {
             return res.status(404).json({
                 success: false,
                 message: "Không tìm thấy sự kiện này",
             });
         }
+
+        const { title, description, startDate, endDate, location, isActive } =
+            req.body;
+        const image = await resolveImage(req);
+
+        if (title) event.title = title;
+        if (description) event.description = description;
+        if (image) event.image = image;
+        if (startDate) event.startDate = new Date(startDate);
+        if (endDate) event.endDate = new Date(endDate);
+        if (location) event.location = location;
+        // FormData gửi boolean dưới dạng chuỗi "true"/"false"
+        if (isActive !== undefined) {
+            event.isActive = isActive === true || isActive === "true";
+        }
+
+        if (event.endDate <= event.startDate) {
+            return res.status(400).json({
+                success: false,
+                message: "Ngày kết thúc phải sau ngày bắt đầu",
+            });
+        }
+
+        // save() chạy lại pre-save để tính status (upcoming/active/ended) theo ngày mới
+        await event.save();
 
         res.status(200).json({
             success: true,
