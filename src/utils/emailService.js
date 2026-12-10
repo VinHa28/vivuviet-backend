@@ -1,7 +1,26 @@
 import { transporter } from "../config/emailConfig.js";
 
-export const sendApprovalEmail = async (userEmail, businessName, status) => {
+// HTML-escape nội dung người dùng nhập (lý do từ chối) trước khi chèn vào email.
+const escapeHtml = (text = "") =>
+  String(text)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+
+export const sendApprovalEmail = async (
+  userEmail,
+  businessName,
+  status,
+  rejectionReason = "",
+) => {
   const isApproved = status === "active";
+  const isSuspended = status === "inactive";
+  const statusLabel = isApproved
+    ? "ĐÃ ĐƯỢC KÍCH HOẠT"
+    : isSuspended
+      ? "ĐÃ BỊ TẠM DỪNG"
+      : "CHƯA ĐƯỢC PHÊ DUYỆT";
   const frontendUrl = process.env.FRONTEND_URL || "http://localhost:3000";
   const logoUrl =
     "https://res.cloudinary.com/vinhhv28/image/upload/v1773167610/duqmiuefjinpfugim6or.png";
@@ -35,7 +54,7 @@ export const sendApprovalEmail = async (userEmail, businessName, status) => {
             Trạng thái hồ sơ
           </span>
           <strong style="font-size: 22px; color: ${isApproved ? "#52c41a" : "#ff4d4f"}; font-family: Arial, sans-serif;">
-            ${isApproved ? "ĐÃ ĐƯỢC KÍCH HOẠT" : "CHƯA ĐƯỢC PHÊ DUYỆT"}
+            ${statusLabel}
           </strong>
         </div>
 
@@ -54,8 +73,20 @@ export const sendApprovalEmail = async (userEmail, businessName, status) => {
         `
             : `
           <p style="font-size: 16px; color: #444; line-height: 1.6;">
-            Rất tiếc, hồ sơ của bạn hiện tại chưa được phê duyệt. Vui lòng kiểm tra lại thông tin thanh toán hoặc liên hệ với chúng tôi để được hỗ trợ trực tiếp.
+            ${
+              isSuspended
+                ? "Tài khoản đối tác của bạn đã bị tạm dừng. Các dịch vụ và bài viết sẽ tạm thời không được cập nhật."
+                : "Rất tiếc, hồ sơ của bạn hiện tại chưa được phê duyệt. Vui lòng kiểm tra lại thông tin thanh toán hoặc liên hệ với chúng tôi để được hỗ trợ trực tiếp."
+            }
           </p>
+          ${
+            rejectionReason
+              ? `<div style="margin-top: 20px; padding: 16px; background-color: #fafafa; border-left: 4px solid #a5190e; border-radius: 4px;">
+                   <span style="display: block; font-size: 13px; color: #666; margin-bottom: 6px;">Lý do:</span>
+                   <span style="font-size: 15px; color: #333;">${escapeHtml(rejectionReason)}</span>
+                 </div>`
+              : ""
+          }
         `
         }
       </div>
@@ -75,7 +106,9 @@ export const sendApprovalEmail = async (userEmail, businessName, status) => {
     to: userEmail,
     subject: isApproved
       ? `[VivuViet] Chúc mừng! Tài khoản đối tác của bạn đã được kích hoạt`
-      : `[VivuViet] Thông báo về hồ sơ đối tác`,
+      : isSuspended
+        ? `[VivuViet] Tài khoản đối tác của bạn đã bị tạm dừng`
+        : `[VivuViet] Thông báo về hồ sơ đối tác`,
     html: htmlContent,
   };
   return transporter.sendMail(mailOptions);

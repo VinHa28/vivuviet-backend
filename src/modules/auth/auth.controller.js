@@ -3,6 +3,22 @@ import { successResponse, errorResponse } from "../../utils/responseHelper.js";
 import userModel from "../user/user.model.js";
 import { createNotificaiton } from "../notification/notification.service.js";
 
+// Dữ liệu user trả về cho frontend sau khi đăng nhập / gọi /me
+const toAuthUser = (user) => ({
+  _id: user._id,
+  email: user.email,
+  role: user.role,
+  status: user.status,
+  rejectionReason: user.rejectionReason,
+  partnerTier: user.partnerTier,
+  isPartnerActive: user.isPartnerActive,
+  businessName: user.businessName,
+  logo: user.logo,
+  phone: user.phone,
+  website: user.website,
+  fanpage: user.fanpage,
+});
+
 export const loginAdmin = async (req, res) => {
   try {
     const { email, password } = req.body;
@@ -25,7 +41,7 @@ export const loginAdmin = async (req, res) => {
 
     return successResponse(res, {
       token,
-      user: { email: user.email, role: user.role, logo: user.logo },
+      user: toAuthUser(user),
     });
   } catch (error) {
     console.error("Login error:", error);
@@ -59,17 +75,7 @@ export const login = async (req, res) => {
       res,
       {
         token,
-        user: {
-          _id: user._id,
-          email: user.email,
-          role: user.role,
-          partnerTier: user.partnerTier,
-          isPartnerActive: user.isPartnerActive,
-          businessName: user.businessName,
-          phone: user.phone,
-          website: user.website,
-          fanpage: user.fanpage,
-        },
+        user: toAuthUser(user),
       },
       "Đăng nhập thành công",
     );
@@ -91,17 +97,7 @@ export const getCurrentUser = async (req, res) => {
     return successResponse(
       res,
       {
-        user: {
-          _id: user._id,
-          email: user.email,
-          role: user.role,
-          partnerTier: user.partnerTier,
-          isPartnerActive: user.isPartnerActive,
-          businessName: user.businessName,
-          phone: user.phone,
-          website: user.website,
-          fanpage: user.fanpage,
-        },
+        user: toAuthUser(user),
       },
       "Lấy thông tin người dùng thành công",
     );

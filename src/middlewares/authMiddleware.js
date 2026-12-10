@@ -54,3 +54,34 @@ export const adminOnly = (req, res, next) => {
 
   next();
 };
+
+// Partner phải đã được duyệt (status lấy từ DB trong `protect`, nên luôn mới nhất).
+// Admin được đi qua vì admin có quyền trên mọi dịch vụ/bài viết.
+export const activePartnerOnly = (req, res, next) => {
+  if (!req.user) {
+    return res.status(401).json({ message: "Chưa xác thực" });
+  }
+
+  if (req.user.role === "admin") return next();
+
+  if (req.user.role !== "partner" || req.user.status !== "active") {
+    return res.status(403).json({
+      message: "Tài khoản đối tác chưa được kích hoạt",
+    });
+  }
+
+  next();
+};
+
+// Chỉ gói premium mới được đăng bài viết. Dùng sau `activePartnerOnly`.
+export const premiumPartnerOnly = (req, res, next) => {
+  if (req.user?.role === "admin") return next();
+
+  if (req.user?.partnerTier !== "premium") {
+    return res.status(403).json({
+      message: "Chỉ đối tác gói Chiến lược (premium) mới được đăng bài viết",
+    });
+  }
+
+  next();
+};
