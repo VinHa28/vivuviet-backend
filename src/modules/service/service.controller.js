@@ -75,18 +75,12 @@ const notifyAdmins = async (service, partner, isNew) => {
 export const getAllServices = async (req, res) => {
   try {
     const { type, minPrice, maxPrice, search, sortBy } = req.query;
-    let { province, destination } = req.query;
+    const { province, destination } = req.query;
     const query = { status: "approved" };
 
     if (type && type !== "all") query.type = type;
 
     const isSet = (v) => v && v !== "All" && v !== "all";
-
-    // Frontend cũ lọc tỉnh bằng `destination=<mã tỉnh>`
-    if (isSet(destination) && !isSet(province) && !mongoose.isValidObjectId(destination)) {
-      const isProvinceCode = await Province.exists({ code: String(destination).toLowerCase() });
-      if (isProvinceCode) [province, destination] = [destination, undefined];
-    }
 
     if (isSet(province)) {
       const p = mongoose.isValidObjectId(province)
