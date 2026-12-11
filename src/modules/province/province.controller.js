@@ -37,16 +37,27 @@ export const getProvinces = async (req, res) => {
 /**
  * GET /provinces/:code — trang tỉnh: thông tin tỉnh, điểm đến đã publish,
  * bài viết đã duyệt và dịch vụ nổi bật.
+ * Tỉnh đang ẩn vẫn trả 200 với isActive=false và không kèm nội dung, để
+ * frontend hiện "Sắp ra mắt" thay vì 404.
  */
 export const getProvinceByCode = async (req, res) => {
   try {
-    const province = await Province.findOne({
-      code: req.params.code.toLowerCase(),
-      isActive: { $ne: false },
-    })
-      .select(PROVINCE_FIELDS)
+    const province = await Province.findOne({ code: req.params.code.toLowerCase() })
+      .select(`${PROVINCE_FIELDS} isActive`)
       .lean();
     if (!province) return errorResponse(res, "Không tìm thấy tỉnh thành", 404);
+
+    if (province.isActive === false) {
+      return successResponse(res, {
+        _id: province._id,
+        code: province.code,
+        name: province.name,
+        isActive: false,
+        destinations: [],
+        posts: [],
+        recommendedServices: [],
+      });
+    }
 
     const [destinations, posts, recommendedServices] = await Promise.all([
       Destination.find({ province: province._id, status: "published" })
@@ -71,7 +82,7 @@ export const getProvinceByCode = async (req, res) => {
         .lean(),
     ]);
 
-    return successResponse(res, { ...province, destinations, posts, recommendedServices });
+    return successResponse(res, { ...province, isActive: true, destinations, posts, recommendedServices });
   } catch (error) {
     console.error("Error at getProvinceByCode:", error);
     return errorResponse(res, "Lỗi khi lấy thông tin tỉnh thành", 500, error);
