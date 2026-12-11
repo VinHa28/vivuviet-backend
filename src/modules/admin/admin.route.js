@@ -8,10 +8,10 @@ import {
   getAdminStats,
   getAllPartners,
   getAllPosts,
-  getDestinations,
   getPartnerDetails,
-  updateDestination,
-  updateDestinationBanner,
+  getProvinces,
+  updateProvince,
+  updateProvinceBanner,
   updatePost,
   updatePostStatus,
   updateServiceFlags,
@@ -19,6 +19,12 @@ import {
 } from "./admin.controller.js";
 import { loginAdmin } from "../auth/auth.controller.js";
 import { getAllUsers } from "../user/user.controller.js";
+import {
+  adminCreateDestination,
+  adminDeleteDestination,
+  adminGetDestinations,
+  adminUpdateDestination,
+} from "../destination/destination.controller.js";
 import { upload } from "../../middlewares/uploadMiddleware.js";
 import {
   validatePartnerUpdate,
@@ -60,13 +66,15 @@ router.put("/posts/:id", uploadFields, updatePost);
 router.delete("/posts/:id", deletePost);
 router.patch("/posts/:id/status", updatePostStatus);
 
-// Destinations
-router.get("/destinations", getDestinations);
-router.patch("/destinations/:slug", updateDestination);
-router.put(
-  "/destinations/:slug/banner",
-  upload.single("bannerImage"),
-  updateDestinationBanner,
-);
+// Provinces (34 tỉnh, không tạo/xoá)
+router.get("/provinces", getProvinces);
+router.patch("/provinces/:code", updateProvince);
+router.put("/provinces/:code/banner", upload.single("bannerImage"), updateProvinceBanner);
+
+// Destinations (điểm đến thuộc tỉnh)
+router.get("/destinations", adminGetDestinations);
+router.post("/destinations", uploadFields, adminCreateDestination);
+router.put("/destinations/:id", uploadFields, adminUpdateDestination);
+router.delete("/destinations/:id", adminDeleteDestination);
 
 export default router;

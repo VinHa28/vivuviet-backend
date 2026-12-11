@@ -3,7 +3,8 @@ import authRoutes from "../modules/auth/auth.route.js";
 import adminRoutes from "../modules/admin/admin.route.js";
 import userRoutes from "../modules/user/user.route.js";
 import eventRoutes from "../modules/event/event.route.js";
-import destinationRoutes from "../modules/destionation/destination.route.js";
+import provinceRoutes from "../modules/province/province.route.js";
+import destinationRoutes from "../modules/destination/destination.route.js";
 import serviceRoutes from "../modules/service/service.route.js";
 import notificationRoutes from "../modules/notification/notification.route.js";
 import { adminOnly, protect } from "../middlewares/authMiddleware.js";
@@ -23,7 +24,8 @@ router.use("/notifications", notificationRoutes);
 // Services routes
 router.use("/services", serviceRoutes);
 
-// Destination routes
+// Province & destination routes
+router.use("/provinces", provinceRoutes);
 router.use("/destinations", destinationRoutes);
 
 // User routes

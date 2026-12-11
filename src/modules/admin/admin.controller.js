@@ -1,7 +1,8 @@
 import Service from "../service/service.model.js";
 import Post from "../post/post.model.js";
 import User from "../user/user.model.js";
-import Destination from "../destionation/destination.model.js";
+import Province from "../province/province.model.js";
+import Destination from "../destination/destination.model.js";
 import {
   successResponse,
   errorResponse,
@@ -10,7 +11,11 @@ import {
 import userModel from "../user/user.model.js";
 import serviceModel from "../service/service.model.js";
 import postModel from "../post/post.model.js";
-import destinationModel from "../destionation/destination.model.js";
+import {
+  LocationError,
+  resolveLocation,
+  resolveLocationUpdate,
+} from "../destination/location.helper.js";
 import { sendApprovalEmail } from "../../utils/emailService.js";
 import {
   deletePostImages,
@@ -40,19 +45,21 @@ export const getAdminStats = async (req, res) => {
       pendingServices,
       totalPosts,
       pendingPosts,
-      activeDestinations,
+      activeProvinces,
+      publishedDestinations,
       totalUsers,
       pendingUsers,
       servicesByType,
       partnersByTier,
       topServices,
-      postsByDestination,
+      postsByProvince,
     ] = await Promise.all([
       Service.countDocuments({ status: "approved" }),
       Service.countDocuments({ status: "pending" }),
       Post.countDocuments({ status: "approved" }),
       Post.countDocuments({ status: "pending" }),
-      Destination.countDocuments({ isActive: true }),
+      Province.countDocuments({ isActive: { $ne: false } }),
+      Destination.countDocuments({ status: "published" }),
       User.countDocuments({ role: "partner", status: "active" }),
       User.countDocuments({ role: "partner", status: "pending" }),
       Service.aggregate([
@@ -71,19 +78,19 @@ export const getAdminStats = async (req, res) => {
         .populate("partner", "businessName"),
       Post.aggregate([
         { $match: { status: "approved" } },
-        { $group: { _id: "$destinationId", count: { $sum: 1 } } },
+        { $group: { _id: "$province", count: { $sum: 1 } } },
         { $sort: { count: -1 } },
         { $limit: 10 },
         {
           $lookup: {
-            from: "destinations",
+            from: "provinces",
             localField: "_id",
             foreignField: "_id",
-            as: "destination",
+            as: "province",
           },
         },
-        { $unwind: "$destination" },
-        { $project: { _id: 0, name: "$destination.name", code: "$destination.code", count: 1 } },
+        { $unwind: "$province" },
+        { $project: { _id: 0, name: "$province.name", code: "$province.code", count: 1 } },
       ]),
     ]);
 
@@ -102,7 +109,8 @@ export const getAdminStats = async (req, res) => {
           total: totalUsers,
           pending: pendingUsers,
         },
-        activeDestinations: activeDestinations,
+        activeProvinces,
+        publishedDestinations,
         servicesByType: servicesByType.map(({ _id, count, views }) => ({
           type: _id,
           count,
@@ -113,7 +121,7 @@ export const getAdminStats = async (req, res) => {
           count,
         })),
         topServices,
-        postsByDestination,
+        postsByProvince,
       },
       "Lấy thống kê thành công",
     );
@@ -239,10 +247,14 @@ export const getPartnerDetails = async (req, res) => {
 
     const [partner, services, posts] = await Promise.all([
       userModel.findById(id).select("-password"),
-      serviceModel.find({ partner: id }).populate("destination", "name"),
+      serviceModel
+        .find({ partner: id })
+        .populate("province", "name code")
+        .populate("destination", "name slug"),
       postModel
         .find({ createdBy: id, postType: "partner" })
-        .populate("destinationId", "name"),
+        .populate("province", "name code")
+        .populate("destination", "name slug"),
     ]);
 
     if (!partner) return errorResponse(res, "Không tìm thấy đối tác", 404);
@@ -280,7 +292,10 @@ export const getPartnerDetails = async (req, res) => {
 // Services
 export const adminGetServices = async (req, res) => {
   try {
-    const { status, type, destinationId, search } = req.query;
+    const { status, type, search } = req.query;
+    // `destinationId` là tên cũ của filter tỉnh (trước khi tách tỉnh/điểm đến)
+    const province = req.query.province || req.query.destinationId;
+    const { destination } = req.query;
     const page = Math.max(parseInt(req.query.page) || 1, 1);
     const limit = Math.min(Math.max(parseInt(req.query.limit) || 10, 1), 100);
 
@@ -288,7 +303,8 @@ export const adminGetServices = async (req, res) => {
 
     if (status) query.status = status;
     if (type) query.type = type;
-    if (destinationId) query.destination = destinationId;
+    if (province) query.province = province;
+    if (destination) query.destination = destination;
     if (search?.trim()) {
       query.name = { $regex: escapeRegex(search.trim()), $options: "i" };
     }
@@ -296,7 +312,8 @@ export const adminGetServices = async (req, res) => {
     const [services, total] = await Promise.all([
       Service.find(query)
         .populate("partner", "businessName email partnerTier logo")
-        .populate("destination", "name code")
+        .populate("province", "name code")
+        .populate("destination", "name slug")
         .sort({ createdAt: -1 })
         .skip((page - 1) * limit)
         .limit(limit),
@@ -383,7 +400,8 @@ export const getAllPosts = async (req, res) => {
   try {
     const posts = await postModel
       .find()
-      .populate("destinationId", "name code")
+      .populate("province", "name code")
+      .populate("destination", "name slug")
       .populate("createdBy", "businessName email logo partnerTier")
       .sort({ createdAt: -1 });
     res.status(200).json(posts);
@@ -397,23 +415,22 @@ export const getAllPosts = async (req, res) => {
 
 export const createPost = async (req, res) => {
   try {
-    const { destinationId, title, content, postedDate } = req.body;
-
-    if (!destinationId)
-      return errorResponse(res, "Địa điểm cho bài viết này là bắt buộc", 400);
+    const { title, content, postedDate } = req.body;
 
     if (!title?.trim() || !content?.trim()) {
       return errorResponse(res, "Tiêu đề và nội dung không được để trống", 400);
     }
 
-    if (!(await destinationModel.exists({ _id: destinationId }))) {
-      return errorResponse(res, "Địa điểm không tồn tại", 400);
-    }
+    // Admin được chọn cả tỉnh đang ẩn / điểm đến nháp
+    const location = await resolveLocation({
+      province: req.body.province ?? req.body.destinationId,
+      destination: req.body.destination,
+    });
 
     const media = await buildPostMedia(req, { folder: "vivuviet" });
 
     const newPost = await postModel.create({
-      destinationId,
+      ...location,
       title: title.trim(),
       content,
       banner: media.banner,
@@ -427,6 +444,7 @@ export const createPost = async (req, res) => {
 
     return successResponse(res, newPost, "Tạo bài viết thành công", 201);
   } catch (error) {
+    if (error instanceof LocationError) return errorResponse(res, error.message, error.statusCode);
     console.error("Admin create post error:", error);
     return errorResponse(res, "Lỗi hệ thống khi tạo bài đăng", 500, error);
   }
@@ -438,13 +456,8 @@ export const updatePost = async (req, res) => {
     const post = await postModel.findById(req.params.id);
     if (!post) return errorResponse(res, "Không tìm thấy bài viết", 404);
 
-    const { title, content, destinationId } = req.body;
-    if (
-      destinationId &&
-      !(await destinationModel.exists({ _id: destinationId }))
-    ) {
-      return errorResponse(res, "Địa điểm không tồn tại", 400);
-    }
+    const { title, content } = req.body;
+    const location = await resolveLocationUpdate(req.body, post);
 
     const before = post.toObject();
     const media = await buildPostMedia(req, {
@@ -454,7 +467,7 @@ export const updatePost = async (req, res) => {
 
     if (title?.trim()) post.title = title.trim();
     if (content?.trim()) post.content = content;
-    if (destinationId) post.destinationId = destinationId;
+    if (location) post.set(location);
     post.banner = media.banner;
     post.gallery = media.gallery;
 
@@ -463,6 +476,7 @@ export const updatePost = async (req, res) => {
 
     return successResponse(res, post, "Cập nhật bài viết thành công");
   } catch (error) {
+    if (error instanceof LocationError) return errorResponse(res, error.message, error.statusCode);
     console.error("Update Post Error:", error);
     return errorResponse(res, "Lỗi khi cập nhật bài viết", 500, error);
   }
@@ -534,73 +548,74 @@ export const updatePostStatus = async (req, res) => {
   }
 };
 
-// Destinations
-export const getDestinations = async (req, res) => {
+// Provinces — 34 tỉnh có sẵn từ seed; admin chỉ sửa nội dung, bật/tắt, đổi banner.
+export const getProvinces = async (req, res) => {
   try {
-    const destinations = await destinationModel.find().sort({ name: 1 });
-    res.status(200).json({ destinations });
-  } catch (error) {
-    return errorResponse(
+    const [provinces, counts] = await Promise.all([
+      Province.find().sort({ name: 1 }).collation({ locale: "vi" }).lean(),
+      Destination.aggregate([
+        { $group: { _id: "$province", total: { $sum: 1 }, published: { $sum: { $cond: [{ $eq: ["$status", "published"] }, 1, 0] } } } },
+      ]),
+    ]);
+    const countById = new Map(counts.map((c) => [String(c._id), c]));
+    return successResponse(
       res,
-      "Lỗi hệ thống khi lấy thông danh sách tỉnh thành",
-      500,
-      error,
+      provinces.map((p) => ({
+        ...p,
+        destinationCount: countById.get(String(p._id))?.total ?? 0,
+        publishedDestinationCount: countById.get(String(p._id))?.published ?? 0,
+      })),
     );
+  } catch (error) {
+    return errorResponse(res, "Lỗi hệ thống khi lấy danh sách tỉnh thành", 500, error);
   }
 };
 
 // Admin chỉ sửa nội dung hiển thị; `code` là slug trên URL nên không cho đổi.
-export const updateDestination = async (req, res) => {
+export const updateProvince = async (req, res) => {
   try {
     const updateData = pickFields(req.body, ["name", "shortDescription", "isActive"]);
     if (updateData.isActive !== undefined) {
       updateData.isActive = updateData.isActive === true || updateData.isActive === "true";
     }
+    if (updateData.name !== undefined && !String(updateData.name).trim()) {
+      return errorResponse(res, "Tên tỉnh/thành không được để trống", 400);
+    }
 
-    const updatedDestination = await destinationModel.findOneAndUpdate(
-      { code: req.params.slug },
+    const province = await Province.findOneAndUpdate(
+      { code: req.params.code },
       { $set: updateData },
       { new: true, runValidators: true },
     );
-    if (!updatedDestination)
-      return errorResponse(res, "Địa điểm này không tồn tại", 404);
+    if (!province) return errorResponse(res, "Tỉnh/thành này không tồn tại", 404);
 
-    return successResponse(
-      res,
-      updatedDestination,
-      "Cập nhật địa điểm thành công",
-    );
+    return successResponse(res, province, "Cập nhật tỉnh/thành thành công");
   } catch (error) {
-    return errorResponse(
-      res,
-      "Lỗi hệ thống khi cập nhật thông tin tỉnh thành",
-      500,
-      error,
-    );
+    return errorResponse(res, "Lỗi hệ thống khi cập nhật thông tin tỉnh thành", 500, error);
   }
 };
 
-// PUT /admin/destinations/:slug/banner  (multipart: bannerImage)
-export const updateDestinationBanner = async (req, res) => {
+// PUT /admin/provinces/:code/banner  (multipart: bannerImage)
+export const updateProvinceBanner = async (req, res) => {
   try {
     const file = req.file;
     if (!file) return errorResponse(res, "Vui lòng chọn ảnh banner", 400);
 
-    const destination = await destinationModel.findOne({ code: req.params.slug });
-    if (!destination) return errorResponse(res, "Địa điểm này không tồn tại", 404);
+    const province = await Province.findOne({ code: req.params.code });
+    if (!province) return errorResponse(res, "Tỉnh/thành này không tồn tại", 404);
 
-    const result = await uploadToCloudinary(file.buffer, "vivuviet/destinations");
-    const oldBanner = destination.banner;
-    destination.banner = result.secure_url;
-    await destination.save();
+    const result = await uploadToCloudinary(file.buffer, "vivuviet/provinces");
+    const oldBanner = province.banner;
+    province.banner = result.secure_url;
+    await province.save();
 
     if (oldBanner) {
       deletePostImages({ banner: { image: oldBanner } }).catch(() => {});
     }
 
-    return successResponse(res, destination, "Cập nhật ảnh banner thành công");
+    return successResponse(res, province, "Cập nhật ảnh banner thành công");
   } catch (error) {
-    console.error("Update destination banner error:", error);
+    console.error("Update province banner error:", error);
     return errorResponse(res, "Lỗi khi cập nhật ảnh banner", 500, error);
   }
 };
