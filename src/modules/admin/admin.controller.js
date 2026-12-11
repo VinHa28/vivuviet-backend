@@ -293,9 +293,7 @@ export const getPartnerDetails = async (req, res) => {
 export const adminGetServices = async (req, res) => {
   try {
     const { status, type, search } = req.query;
-    // `destinationId` là tên cũ của filter tỉnh (trước khi tách tỉnh/điểm đến)
-    const province = req.query.province || req.query.destinationId;
-    const { destination } = req.query;
+    const { province, destination } = req.query;
     const page = Math.max(parseInt(req.query.page) || 1, 1);
     const limit = Math.min(Math.max(parseInt(req.query.limit) || 10, 1), 100);
 
@@ -423,7 +421,7 @@ export const createPost = async (req, res) => {
 
     // Admin được chọn cả tỉnh đang ẩn / điểm đến nháp
     const location = await resolveLocation({
-      province: req.body.province ?? req.body.destinationId,
+      province: req.body.province,
       destination: req.body.destination,
     });
 

@@ -58,9 +58,8 @@ export const partnerCreatePost = async (req, res) => {
     if (!title?.trim() || !content?.trim()) {
       return errorResponse(res, "Tiêu đề và nội dung không được để trống", 400);
     }
-    // `destinationId` là tên field cũ (id tỉnh) của frontend trước khi tách
     const location = await resolveLocation(
-      { province: req.body.province ?? req.body.destinationId, destination: req.body.destination },
+      { province: req.body.province, destination: req.body.destination },
       { publicOnly: true },
     );
 

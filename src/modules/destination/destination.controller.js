@@ -3,7 +3,6 @@ import Destination, { DESTINATION_STATUS } from "./destination.model.js";
 import Province from "../province/province.model.js";
 import postModel from "../post/post.model.js";
 import serviceModel from "../service/service.model.js";
-import { legacyProvinceDetail } from "../province/province.controller.js";
 import { countDestinationUsage } from "./location.helper.js";
 import { deleteFromCloudinary, uploadToCloudinary } from "../../middlewares/uploadMiddleware.js";
 import { getPublicIdFromUrl } from "../../utils/cloudinary.js";
@@ -49,10 +48,7 @@ export const getPublishedDestinations = async (req, res) => {
 
 /**
  * GET /destinations/:slug — chi tiết điểm đến đã publish + bài viết, dịch vụ gắn với nó.
- *
- * Legacy: frontend cũ gọi /destinations/<mã tỉnh>. Slug điểm đến không bao giờ trùng mã
- * tỉnh, nên nếu không thấy điểm đến mà thấy tỉnh thì trả body cũ. Xoá nhánh này
- * khi frontend mới đã deploy.
+ * Điểm đến của tỉnh đang ẩn cũng trả 404.
  */
 export const getDestinationBySlug = async (req, res) => {
   try {
@@ -62,8 +58,6 @@ export const getDestinationBySlug = async (req, res) => {
       .lean();
 
     if (!destination || destination.province?.isActive === false) {
-      const legacy = await legacyProvinceDetail(slug);
-      if (legacy) return res.status(200).json(legacy);
       return errorResponse(res, "Không tìm thấy điểm đến", 404);
     }
 

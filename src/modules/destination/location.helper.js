@@ -33,9 +33,6 @@ const findDestination = (value) =>
  * - `publicOnly`: partner chỉ được chọn tỉnh đang bật và điểm đến đã publish;
  *   admin thì chọn được tất cả.
  *
- * Tương thích frontend cũ (trước khi tách): giá trị `destination` gửi lên thực chất là id
- * tỉnh. Nếu không thấy điểm đến nhưng thấy tỉnh và chưa có `province`, coi như đó là tỉnh.
- *
  * @returns {Promise<{ province: ObjectId, destination: ObjectId | null }>}
  */
 export async function resolveLocation({ province, destination }, { publicOnly = false } = {}) {
@@ -44,11 +41,8 @@ export async function resolveLocation({ province, destination }, { publicOnly = 
 
   if (!isBlank(destination)) {
     destinationDoc = await findDestination(destination);
-    if (!destinationDoc && isBlank(province)) {
-      provinceDoc = await findProvince(destination); // legacy: "destination" là tỉnh
-    }
-    if (!destinationDoc && !provinceDoc) throw new LocationError("Điểm đến không tồn tại");
-    if (destinationDoc && publicOnly && destinationDoc.status !== "published") {
+    if (!destinationDoc) throw new LocationError("Điểm đến không tồn tại");
+    if (publicOnly && destinationDoc.status !== "published") {
       throw new LocationError("Điểm đến chưa được công bố");
     }
   }
@@ -56,7 +50,7 @@ export async function resolveLocation({ province, destination }, { publicOnly = 
   if (!isBlank(province)) {
     provinceDoc = await findProvince(province);
     if (!provinceDoc) throw new LocationError("Tỉnh/thành không tồn tại");
-  } else if (!provinceDoc && destinationDoc) {
+  } else if (destinationDoc) {
     provinceDoc = await Province.findById(destinationDoc.province);
   }
 
@@ -72,21 +66,21 @@ export async function resolveLocation({ province, destination }, { publicOnly = 
 }
 
 /**
- * Dùng khi cập nhật: chỉ xử lý nếu body có gửi `province`/`destination`
- * (hoặc `destinationId` của frontend cũ). Đổi tỉnh mà không gửi điểm đến thì
+ * Dùng khi cập nhật: chỉ xử lý nếu body có gửi `province`/`destination`.
+ * Đổi tỉnh mà không gửi điểm đến thì
  * điểm đến cũ bị bỏ (vì nó thuộc tỉnh cũ).
  *
  * @returns {Promise<null | { province, destination }>} null nếu không đổi vị trí
  */
 export async function resolveLocationUpdate(body, current, options) {
-  const province = body.province ?? body.destinationId;
+  const { province } = body;
   const hasProvince = province !== undefined;
   const hasDestination = body.destination !== undefined;
   if (!hasProvince && !hasDestination) return null;
 
   const provinceChanged = hasProvince && String(province) !== String(current.province);
   const input = {
-    // Chỉ gửi destination (kể cả kiểu legacy là id tỉnh) -> để resolveLocation tự suy ra tỉnh
+    // Chỉ gửi destination -> để resolveLocation tự suy ra tỉnh từ điểm đến
     province: hasProvince ? province : hasDestination && !isBlank(body.destination) ? undefined : current.province,
     destination: hasDestination ? body.destination : provinceChanged ? null : current.destination,
   };
