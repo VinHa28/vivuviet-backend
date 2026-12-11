@@ -46,6 +46,11 @@ userSchema.pre("save", async function () {
   this.password = await bcrypt.hash(this.password, salt);
 });
 
+// Frontend dùng `isPartnerActive`; suy ra từ status thay vì lưu thêm một field dễ lệch.
+userSchema.virtual("isPartnerActive").get(function () {
+  return this.role === "partner" && this.status === "active";
+});
+
 userSchema.methods.comparePassword = async function (enteredPassword) {
   return await bcrypt.compare(enteredPassword, this.password);
 };

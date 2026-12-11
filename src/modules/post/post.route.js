@@ -10,7 +10,7 @@ const uploadFields = upload.fields([
   { name: "galleryImages", maxCount: 10 },
 ]);
 
-router.get("/partner-posts", protect, uploadFields, getPartnerPosts);
+router.get("/partner-posts", protect, getPartnerPosts);
 
 router.post("/", protect, uploadFields, partnerCreatePost);
 

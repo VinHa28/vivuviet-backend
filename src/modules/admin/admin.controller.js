@@ -22,7 +22,7 @@ export const getAdminStats = async (req, res) => {
     const totalServices = await Service.countDocuments({ status: "approved" });
     const pendingServices = await Service.countDocuments({ status: "pending" });
     const totalPosts = await Post.countDocuments({ status: "approved" });
-    const penddingPosts = await Post.countDocuments({ status: "pendding" });
+    const pendingPosts = await Post.countDocuments({ status: "pending" });
 
     const activeDestinations = await Destination.countDocuments({
       isActive: true,
@@ -46,7 +46,7 @@ export const getAdminStats = async (req, res) => {
         },
         posts: {
           total: totalPosts,
-          pending: penddingPosts,
+          pending: pendingPosts,
         },
         users: {
           total: totalUsers,
@@ -122,7 +122,7 @@ export const getAllPartners = async (req, res) => {
           pipeline: [
             {
               $match: {
-                $expr: { $eq: ["$partner", "$$partnerId"] },
+                $expr: { $eq: ["$createdBy", "$$partnerId"] },
                 postType: "partner",
                 status: "approved",
               },
@@ -167,10 +167,10 @@ export const getPartnerDetails = async (req, res) => {
 
     const [partner, services, posts] = await Promise.all([
       userModel.findById(id).select("-password"),
-      serviceModel.find({ partnerId: id }).populate("destination", "name"),
+      serviceModel.find({ partner: id }).populate("destination", "name"),
       postModel
         .find({ createdBy: id, postType: "partner" })
-        .populate("destination", "name"),
+        .populate("destinationId", "name"),
     ]);
 
     if (!partner) return errorResponse(res, "Không tìm thấy đối tác", 404);
@@ -244,13 +244,14 @@ export const getAllPosts = async (req, res) => {
   try {
     const posts = await postModel
       .find()
-      .populate("destinationId")
-      .populate("createdBy");
+      .populate("destinationId", "name code")
+      .populate("createdBy", "businessName email logo partnerTier")
+      .sort({ createdAt: -1 });
     res.status(200).json(posts);
   } catch (error) {
     console.error(error);
     res
-      .statua(500)
+      .status(500)
       .json({ message: "Lỗi hệ thống khi lấy danh sách bài đăng" });
   }
 };

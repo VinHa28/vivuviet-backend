@@ -17,8 +17,13 @@ const startServer = async () => {
     console.log("✅ Cloudinary Ready:", cloudCheck.status);
 
     // 3. Kiểm tra Email
-    await transporter.verify();
-    console.log("✅ SMTP Ready");
+    // Không dừng server nếu SMTP lỗi (một số hosting chặn cổng SMTP)
+    try {
+      await transporter.verify();
+      console.log("✅ SMTP Ready");
+    } catch (smtpError) {
+      console.warn("⚠️ SMTP chưa sẵn sàng:", smtpError.message);
+    }
 
     // 4. Khởi chạy Server
     app.listen(PORT, () => {
