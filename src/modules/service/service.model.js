@@ -1,6 +1,7 @@
 import mongoose from "mongoose";
 import User from "../user/user.model.js";
-import Destination from "../destionation/destination.model.js";
+import "../province/province.model.js";
+import "../destination/destination.model.js";
 
 const serviceSchema = new mongoose.Schema(
   {
@@ -33,10 +34,18 @@ const serviceSchema = new mongoose.Schema(
     address: String,
     contactPhone: String,
 
+    province: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Province",
+      required: true,
+      index: true,
+    },
+
+    // Điểm đến (tuỳ chọn) — phải thuộc đúng `province`
     destination: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "Destination",
-      required: true,
+      index: true,
     },
 
     partner: {

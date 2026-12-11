@@ -1,9 +1,14 @@
 import mongoose from "mongoose";
-import Destionation from "../destionation/destination.model.js";
+import "../province/province.model.js";
+import "../destination/destination.model.js";
 
 const postSchema = new mongoose.Schema(
   {
-    destinationId: { type: mongoose.Types.ObjectId, ref: "Destination" },
+    // Tỉnh của bài viết. Không đặt required ở schema vì dữ liệu cũ có thể thiếu;
+    // controller bắt buộc khi tạo bài mới.
+    province: { type: mongoose.Schema.Types.ObjectId, ref: "Province", index: true },
+    // Điểm đến (tuỳ chọn) — phải thuộc đúng `province`
+    destination: { type: mongoose.Schema.Types.ObjectId, ref: "Destination", index: true },
     title: String,
     content: String,
     banner: {

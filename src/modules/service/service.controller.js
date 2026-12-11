@@ -7,7 +7,13 @@ import {
 import { getPublicIdFromUrl } from "../../utils/cloudinary.js";
 import { errorResponse, successResponse } from "../../utils/responseHelper.js";
 import serviceModel from "./service.model.js";
-import destinationModel from "../destionation/destination.model.js";
+import Province from "../province/province.model.js";
+import Destination from "../destination/destination.model.js";
+import {
+  LocationError,
+  resolveLocation,
+  resolveLocationUpdate,
+} from "../destination/location.helper.js";
 import userModel from "../user/user.model.js";
 import { createNotificaiton } from "../notification/notification.service.js";
 
@@ -22,7 +28,6 @@ const EDITABLE_FIELDS = [
   "priceTo",
   "address",
   "contactPhone",
-  "destination",
 ];
 
 const pickEditable = (body) => {
@@ -64,26 +69,41 @@ const notifyAdmins = async (service, partner, isNew) => {
 
 /**
  * GET /services (public) — chỉ trả dịch vụ đã duyệt.
- * Query: type, destination (ObjectId hoặc code tỉnh), minPrice, maxPrice,
+ * Query: type, province (id hoặc mã tỉnh), destination (id hoặc slug điểm đến), minPrice, maxPrice,
  *        search, sortBy (featured|newest|popular|price-low|price-high), limit
  */
 export const getAllServices = async (req, res) => {
   try {
-    const { type, destination, minPrice, maxPrice, search, sortBy } = req.query;
+    const { type, minPrice, maxPrice, search, sortBy } = req.query;
+    let { province, destination } = req.query;
     const query = { status: "approved" };
 
     if (type && type !== "all") query.type = type;
 
-    if (destination && destination !== "All") {
-      if (mongoose.isValidObjectId(destination)) {
-        query.destination = destination;
-      } else {
-        const dest = await destinationModel
-          .findOne({ code: destination })
-          .select("_id");
-        if (!dest) return successResponse(res, [], "Success");
-        query.destination = dest._id;
-      }
+    const isSet = (v) => v && v !== "All" && v !== "all";
+
+    // Frontend cũ lọc tỉnh bằng `destination=<mã tỉnh>`
+    if (isSet(destination) && !isSet(province) && !mongoose.isValidObjectId(destination)) {
+      const isProvinceCode = await Province.exists({ code: String(destination).toLowerCase() });
+      if (isProvinceCode) [province, destination] = [destination, undefined];
+    }
+
+    if (isSet(province)) {
+      const p = mongoose.isValidObjectId(province)
+        ? { _id: province }
+        : { code: String(province).toLowerCase() };
+      const doc = await Province.findOne(p).select("_id");
+      if (!doc) return successResponse(res, [], "Success");
+      query.province = doc._id;
+    }
+
+    if (isSet(destination)) {
+      const d = mongoose.isValidObjectId(destination)
+        ? { _id: destination }
+        : { slug: String(destination).toLowerCase() };
+      const doc = await Destination.findOne(d).select("_id");
+      if (!doc) return successResponse(res, [], "Success");
+      query.destination = doc._id;
     }
 
     // Khoảng giá giao nhau với [minPrice, maxPrice]
@@ -107,7 +127,8 @@ export const getAllServices = async (req, res) => {
     const services = await serviceModel
       .find(query)
       .select("-pendingUpdates -rejectionReason")
-      .populate("destination", "name code")
+      .populate("province", "name code")
+      .populate("destination", "name slug")
       .populate("partner", "businessName logo partnerTier")
       .sort(SORTS[sortBy] || SORTS.featured)
       .limit(limit);
@@ -133,7 +154,8 @@ export const getServiceById = async (req, res) => {
         { new: true },
       )
       .select("-pendingUpdates -rejectionReason")
-      .populate("destination", "name code")
+      .populate("province", "name code")
+      .populate("destination", "name slug")
       .populate("partner", "businessName logo partnerTier website fanpage");
 
     if (!service) return errorResponse(res, "Không tìm thấy dịch vụ", 404);
@@ -152,16 +174,13 @@ export const createPartnerService = async (req, res) => {
     }
 
     const data = pickEditable(req.body);
-    if (!data.name || !data.linkAffiliate || !data.destination) {
-      return errorResponse(
-        res,
-        "Tên, link affiliate và địa điểm là bắt buộc",
-        400,
-      );
+    if (!data.name || !data.linkAffiliate) {
+      return errorResponse(res, "Tên và link affiliate là bắt buộc", 400);
     }
-    if (!(await destinationModel.exists({ _id: data.destination }))) {
-      return errorResponse(res, "Địa điểm không tồn tại", 400);
-    }
+    const location = await resolveLocation(
+      { province: req.body.province, destination: req.body.destination },
+      { publicOnly: req.user.role !== "admin" },
+    );
 
     const uploadResult = await uploadToCloudinary(
       req.file.buffer,
@@ -170,6 +189,7 @@ export const createPartnerService = async (req, res) => {
 
     const savedService = await serviceModel.create({
       ...data,
+      ...location,
       image: uploadResult.secure_url,
       partner: req.user._id,
       status: "pending",
@@ -186,6 +206,7 @@ export const createPartnerService = async (req, res) => {
       201,
     );
   } catch (error) {
+    if (error instanceof LocationError) return errorResponse(res, error.message, error.statusCode);
     console.error("Error at createPartnerService:", error);
     if (error.name === "ValidationError") {
       return errorResponse(res, error.message, 400);
@@ -231,12 +252,8 @@ export const updatePartnerService = async (req, res) => {
     }
 
     const updateData = pickEditable(req.body);
-    if (
-      updateData.destination &&
-      !(await destinationModel.exists({ _id: updateData.destination }))
-    ) {
-      return errorResponse(res, "Địa điểm không tồn tại", 400);
-    }
+    const location = await resolveLocationUpdate(req.body, service, { publicOnly: !isAdmin });
+    if (location) Object.assign(updateData, location);
 
     const oldImage = service.image;
     if (req.file) {
@@ -277,6 +294,7 @@ export const updatePartnerService = async (req, res) => {
       200,
     );
   } catch (error) {
+    if (error instanceof LocationError) return errorResponse(res, error.message, error.statusCode);
     console.error("Error at updatePartnerService:", error);
     if (error.name === "ValidationError") {
       return errorResponse(res, error.message, 400);
@@ -289,7 +307,8 @@ export const getPartnerServices = async (req, res) => {
   try {
     const services = await serviceModel
       .find({ partner: req.user._id })
-      .populate("destination", "name code")
+      .populate("province", "name code")
+      .populate("destination", "name slug")
       .sort({ createdAt: -1 });
 
     return successResponse(res, services, "Lấy danh sách thành công", 200);

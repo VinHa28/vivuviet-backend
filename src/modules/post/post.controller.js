@@ -1,7 +1,11 @@
 import mongoose from "mongoose";
 import { deletePostImages } from "../../middlewares/uploadMiddleware.js";
 import { errorResponse, successResponse } from "../../utils/responseHelper.js";
-import destinationModel from "../destionation/destination.model.js";
+import {
+  LocationError,
+  resolveLocation,
+  resolveLocationUpdate,
+} from "../destination/location.helper.js";
 import userModel from "../user/user.model.js";
 import { createNotificaiton } from "../notification/notification.service.js";
 import postModel from "./post.model.js";
@@ -36,7 +40,8 @@ export const getPartnerPosts = async (req, res) => {
   try {
     const posts = await postModel
       .find({ createdBy: req.user._id })
-      .populate("destinationId", "name code")
+      .populate("province", "name code")
+      .populate("destination", "name slug")
       .sort({ createdAt: -1 });
 
     return successResponse(res, posts, "Success", 200);
@@ -48,22 +53,21 @@ export const getPartnerPosts = async (req, res) => {
 
 export const partnerCreatePost = async (req, res) => {
   try {
-    const { destinationId, title, content } = req.body;
+    const { title, content } = req.body;
 
-    if (!destinationId) {
-      return errorResponse(res, "Địa điểm cho bài viết này là bắt buộc", 400);
-    }
     if (!title?.trim() || !content?.trim()) {
       return errorResponse(res, "Tiêu đề và nội dung không được để trống", 400);
     }
-    if (!(await destinationModel.exists({ _id: destinationId }))) {
-      return errorResponse(res, "Địa điểm không tồn tại", 400);
-    }
+    // `destinationId` là tên field cũ (id tỉnh) của frontend trước khi tách
+    const location = await resolveLocation(
+      { province: req.body.province ?? req.body.destinationId, destination: req.body.destination },
+      { publicOnly: true },
+    );
 
     const media = await buildPostMedia(req, { folder: PARTNER_FOLDER });
 
     const newPost = await postModel.create({
-      destinationId,
+      ...location,
       title: title.trim(),
       content,
       banner: media.banner,
@@ -86,6 +90,7 @@ export const partnerCreatePost = async (req, res) => {
       201,
     );
   } catch (error) {
+    if (error instanceof LocationError) return errorResponse(res, error.message, error.statusCode);
     console.error("Partner Create Post Error:", error);
     return errorResponse(
       res,
@@ -102,13 +107,8 @@ export const partnerUpdatePost = async (req, res) => {
     const post = await findOwnPost(req.params.id, req.user._id);
     if (!post) return errorResponse(res, "Không tìm thấy bài viết", 404);
 
-    const { title, content, destinationId } = req.body;
-    if (
-      destinationId &&
-      !(await destinationModel.exists({ _id: destinationId }))
-    ) {
-      return errorResponse(res, "Địa điểm không tồn tại", 400);
-    }
+    const { title, content } = req.body;
+    const location = await resolveLocationUpdate(req.body, post, { publicOnly: true });
 
     const before = post.toObject();
     const media = await buildPostMedia(req, {
@@ -118,7 +118,7 @@ export const partnerUpdatePost = async (req, res) => {
 
     if (title?.trim()) post.title = title.trim();
     if (content?.trim()) post.content = content;
-    if (destinationId) post.destinationId = destinationId;
+    if (location) post.set(location);
     post.banner = media.banner;
     post.gallery = media.gallery;
     post.status = "pending";
@@ -136,6 +136,7 @@ export const partnerUpdatePost = async (req, res) => {
       "Cập nhật thành công, bài viết sẽ hiển thị lại sau khi được duyệt",
     );
   } catch (error) {
+    if (error instanceof LocationError) return errorResponse(res, error.message, error.statusCode);
     console.error("Partner Update Post Error:", error);
     return errorResponse(res, "Lỗi khi cập nhật bài viết", 500, error);
   }
