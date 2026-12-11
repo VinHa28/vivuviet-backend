@@ -11,12 +11,19 @@ import {
   getDestinations,
   getPartnerDetails,
   updateDestination,
+  updateDestinationBanner,
   updatePost,
   updatePostStatus,
+  updateServiceFlags,
+  updateServiceStatus,
 } from "./admin.controller.js";
 import { loginAdmin } from "../auth/auth.controller.js";
 import { getAllUsers } from "../user/user.controller.js";
 import { upload } from "../../middlewares/uploadMiddleware.js";
+import {
+  validatePartnerUpdate,
+  validateServiceUpdate,
+} from "../../middlewares/validationMiddleware.js";
 
 const router = express.Router();
 
@@ -25,34 +32,41 @@ const uploadFields = upload.fields([
   { name: "galleryImages", maxCount: 10 },
 ]);
 
-router.get("/stats", protect, adminOnly, getAdminStats);
+// Public: đăng nhập admin. Mọi route phía dưới đều cần token admin.
 router.post("/login", loginAdmin);
+router.use(protect, adminOnly);
+
+router.get("/stats", getAdminStats);
 
 // Services
-router.get("/services", protect, adminOnly, adminGetServices);
+router.get("/services", adminGetServices);
+router.patch("/services/:id/status", validateServiceUpdate, updateServiceStatus);
+router.patch("/services/:id/flags", updateServiceFlags);
 
 // Users/Partners
-router.get("/partners", protect, adminOnly, getAllPartners);
-router.get("/partners/:id", protect, adminOnly, getPartnerDetails);
-router.get("/users", protect, adminOnly, getAllUsers);
+router.get("/partners", getAllPartners);
+router.get("/partners/:id", getPartnerDetails);
+router.get("/users", getAllUsers);
 router.patch(
   "/partners/update-status/:userId",
-  protect,
-  adminOnly,
+  validatePartnerUpdate,
   approvePartner,
 );
 
 // Posts
-router.get("/posts", protect, adminOnly, getAllPosts);
-router.post("/posts", protect, adminOnly, uploadFields, createPost);
-router.put("/posts/:id", protect, adminOnly, uploadFields, updatePost);
-router.delete("/posts/:id", protect, adminOnly, deletePost);
-router.patch("/posts/:id/status", protect, adminOnly, updatePostStatus);
+router.get("/posts", getAllPosts);
+router.post("/posts", uploadFields, createPost);
+router.put("/posts/:id", uploadFields, updatePost);
+router.delete("/posts/:id", deletePost);
+router.patch("/posts/:id/status", updatePostStatus);
 
 // Destinations
-router.get("/destinations", protect, adminOnly, getDestinations);
-router.patch("/destinations/:slug", protect, adminOnly, updateDestination);
-
-// Notifications
+router.get("/destinations", getDestinations);
+router.patch("/destinations/:slug", updateDestination);
+router.put(
+  "/destinations/:slug/banner",
+  upload.single("bannerImage"),
+  updateDestinationBanner,
+);
 
 export default router;

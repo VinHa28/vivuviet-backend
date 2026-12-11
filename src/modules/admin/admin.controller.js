@@ -12,30 +12,80 @@ import serviceModel from "../service/service.model.js";
 import postModel from "../post/post.model.js";
 import destinationModel from "../destionation/destination.model.js";
 import { sendApprovalEmail } from "../../utils/emailService.js";
-import { uploadToCloudinary } from "../../middlewares/uploadMiddleware.js";
-import cloudinary from "../../config/cloudinaryConfig.js";
-import { getPublicIdFromUrl } from "../../utils/cloudinary.js";
+import {
+  deletePostImages,
+  uploadGalleryImages,
+  uploadToCloudinary,
+} from "../../middlewares/uploadMiddleware.js";
+import { createNotificaiton } from "../notification/notification.service.js";
+import { buildPostMedia, cleanupReplacedImages } from "../post/post.service.js";
+
+// Escape ký tự đặc biệt để chuỗi tìm kiếm không bị hiểu thành regex.
+const escapeRegex = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+// Chỉ copy những key có trong whitelist và có giá trị (tránh mass assignment).
+const pickFields = (source, fields) =>
+  Object.fromEntries(
+    fields
+      .filter((key) => source[key] !== undefined)
+      .map((key) => [key, source[key]]),
+  );
 
 // Stats
 export const getAdminStats = async (req, res) => {
   try {
-    const totalServices = await Service.countDocuments({ status: "approved" });
-    const pendingServices = await Service.countDocuments({ status: "pending" });
-    const totalPosts = await Post.countDocuments({ status: "approved" });
-    const pendingPosts = await Post.countDocuments({ status: "pending" });
-
-    const activeDestinations = await Destination.countDocuments({
-      isActive: true,
-    });
-
-    const totalUsers = await User.countDocuments({
-      role: "partner",
-      status: "active",
-    });
-    const pendingUsers = await User.countDocuments({
-      role: "partner",
-      status: "pending",
-    });
+    // Chạy song song: các truy vấn độc lập với nhau
+    const [
+      totalServices,
+      pendingServices,
+      totalPosts,
+      pendingPosts,
+      activeDestinations,
+      totalUsers,
+      pendingUsers,
+      servicesByType,
+      partnersByTier,
+      topServices,
+      postsByDestination,
+    ] = await Promise.all([
+      Service.countDocuments({ status: "approved" }),
+      Service.countDocuments({ status: "pending" }),
+      Post.countDocuments({ status: "approved" }),
+      Post.countDocuments({ status: "pending" }),
+      Destination.countDocuments({ isActive: true }),
+      User.countDocuments({ role: "partner", status: "active" }),
+      User.countDocuments({ role: "partner", status: "pending" }),
+      Service.aggregate([
+        { $match: { status: "approved" } },
+        { $group: { _id: "$type", count: { $sum: 1 }, views: { $sum: "$views" } } },
+        { $sort: { count: -1 } },
+      ]),
+      User.aggregate([
+        { $match: { role: "partner", status: "active" } },
+        { $group: { _id: "$partnerTier", count: { $sum: 1 } } },
+      ]),
+      Service.find({ status: "approved" })
+        .sort({ views: -1 })
+        .limit(5)
+        .select("name views type")
+        .populate("partner", "businessName"),
+      Post.aggregate([
+        { $match: { status: "approved" } },
+        { $group: { _id: "$destinationId", count: { $sum: 1 } } },
+        { $sort: { count: -1 } },
+        { $limit: 10 },
+        {
+          $lookup: {
+            from: "destinations",
+            localField: "_id",
+            foreignField: "_id",
+            as: "destination",
+          },
+        },
+        { $unwind: "$destination" },
+        { $project: { _id: 0, name: "$destination.name", code: "$destination.code", count: 1 } },
+      ]),
+    ]);
 
     return successResponse(
       res,
@@ -53,6 +103,17 @@ export const getAdminStats = async (req, res) => {
           pending: pendingUsers,
         },
         activeDestinations: activeDestinations,
+        servicesByType: servicesByType.map(({ _id, count, views }) => ({
+          type: _id,
+          count,
+          views,
+        })),
+        partnersByTier: partnersByTier.map(({ _id, count }) => ({
+          tier: _id,
+          count,
+        })),
+        topServices,
+        postsByDestination,
       },
       "Lấy thống kê thành công",
     );
@@ -66,24 +127,35 @@ export const getAdminStats = async (req, res) => {
 export const approvePartner = async (req, res) => {
   try {
     const { userId } = req.params;
-    const { status } = req.body;
+    const { status, rejectionReason = "" } = req.body; // đã qua validatePartnerUpdate
     const user = await userModel.findById(userId);
-    if (!user) return errorResponse(res, "Đối tác này không tồn tại", 404);
+    if (!user || user.role !== "partner")
+      return errorResponse(res, "Đối tác này không tồn tại", 404);
 
     user.status = status;
+    user.rejectionReason = status === "active" ? undefined : rejectionReason.trim();
 
-    if (status === "active") {
+    if (status === "active" && !user.subscription?.startDate) {
       user.subscription.startDate = new Date();
     }
 
     await user.save();
-    sendApprovalEmail(user.email, user.businessName, status).catch((err) =>
-      console.error("Email error:", err),
-    );
+    sendApprovalEmail(
+      user.email,
+      user.businessName,
+      status,
+      user.rejectionReason,
+    ).catch((err) => console.error("Email error:", err));
+
+    const actionLabel = {
+      active: "phê duyệt",
+      rejected: "từ chối",
+      inactive: "tạm dừng",
+    }[status];
     return successResponse(
       res,
-      { id: user._id, status: user.status },
-      `Đã ${status === "active" ? "phê duyệt" : "từ chối"} đối tác thành công`,
+      { id: user._id, status: user.status, rejectionReason: user.rejectionReason },
+      `Đã ${actionLabel} đối tác thành công`,
     );
   } catch (error) {
     console.error("Approval error:", error);
@@ -208,34 +280,101 @@ export const getPartnerDetails = async (req, res) => {
 // Services
 export const adminGetServices = async (req, res) => {
   try {
-    const { status, type, destinationId, page = 1, limit = 10 } = req.query;
+    const { status, type, destinationId, search } = req.query;
+    const page = Math.max(parseInt(req.query.page) || 1, 1);
+    const limit = Math.min(Math.max(parseInt(req.query.limit) || 10, 1), 100);
 
-    let query = {};
+    const query = {};
 
     if (status) query.status = status;
     if (type) query.type = type;
     if (destinationId) query.destination = destinationId;
+    if (search?.trim()) {
+      query.name = { $regex: escapeRegex(search.trim()), $options: "i" };
+    }
 
-    const skip = (page - 1) * limit;
-
-    const services = await Service.find(query)
-      .populate("partner", "businessName email partnerTier")
-      .populate("destination", "name")
-      .sort({ createdAt: -1 })
-      .skip(skip)
-      .limit(parseInt(limit));
-
-    const total = await Service.countDocuments(query);
+    const [services, total] = await Promise.all([
+      Service.find(query)
+        .populate("partner", "businessName email partnerTier logo")
+        .populate("destination", "name code")
+        .sort({ createdAt: -1 })
+        .skip((page - 1) * limit)
+        .limit(limit),
+      Service.countDocuments(query),
+    ]);
 
     return paginatedResponse(
       res,
       services,
-      { total, page: parseInt(page), limit: parseInt(limit) },
+      { total, page, limit },
       "Lấy danh sách dịch vụ thành công",
     );
   } catch (error) {
     console.error("Error fetching services:", error);
     return errorResponse(res, "Lỗi khi lấy danh sách dịch vụ", 500, error);
+  }
+};
+
+// PATCH /admin/services/:id/status  { status: approved|rejected, rejectionReason }
+export const updateServiceStatus = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { status, rejectionReason = "" } = req.body; // đã qua validateServiceUpdate
+
+    const service = await serviceModel.findById(id);
+    if (!service) return errorResponse(res, "Không tìm thấy dịch vụ", 404);
+
+    service.status = status;
+    service.rejectionReason =
+      status === "rejected" ? rejectionReason.trim() : undefined;
+    await service.save();
+
+    const isApproved = status === "approved";
+    await createNotificaiton({
+      recipient: service.partner,
+      sender: req.user._id,
+      title: isApproved ? "Dịch vụ đã được duyệt" : "Dịch vụ bị từ chối",
+      message: isApproved
+        ? `Dịch vụ "${service.name}" đã được duyệt và hiển thị công khai.`
+        : `Dịch vụ "${service.name}" bị từ chối. Lý do: ${service.rejectionReason}`,
+      type: isApproved ? "SERVICE_APPROVE" : "SERVICE_REJECT",
+      relatedId: service._id,
+      onModel: "Service",
+    });
+
+    return successResponse(
+      res,
+      service,
+      isApproved ? "Đã duyệt dịch vụ" : "Đã từ chối dịch vụ",
+    );
+  } catch (error) {
+    console.error("Error updating service status:", error);
+    return errorResponse(res, "Lỗi khi cập nhật trạng thái dịch vụ", 500, error);
+  }
+};
+
+// PATCH /admin/services/:id/flags  { isFeatured?, isPriority? }
+export const updateServiceFlags = async (req, res) => {
+  try {
+    const update = {};
+    for (const key of ["isFeatured", "isPriority"]) {
+      if (typeof req.body[key] === "boolean") update[key] = req.body[key];
+    }
+    if (Object.keys(update).length === 0) {
+      return errorResponse(res, "Cần gửi isFeatured hoặc isPriority (boolean)", 400);
+    }
+
+    const service = await serviceModel.findByIdAndUpdate(
+      req.params.id,
+      { $set: update },
+      { new: true },
+    );
+    if (!service) return errorResponse(res, "Không tìm thấy dịch vụ", 404);
+
+    return successResponse(res, service, "Cập nhật dịch vụ thành công");
+  } catch (error) {
+    console.error("Error updating service flags:", error);
+    return errorResponse(res, "Lỗi khi cập nhật dịch vụ", 500, error);
   }
 };
 
@@ -258,190 +397,85 @@ export const getAllPosts = async (req, res) => {
 
 export const createPost = async (req, res) => {
   try {
-    const {
-      destinationId,
-      title,
-      content,
-      bannerTitle,
-      bannerAlt,
-      postedDate,
-    } = req.body;
+    const { destinationId, title, content, postedDate } = req.body;
 
     if (!destinationId)
       return errorResponse(res, "Địa điểm cho bài viết này là bắt buộc", 400);
 
-    if (!title || !content) {
+    if (!title?.trim() || !content?.trim()) {
       return errorResponse(res, "Tiêu đề và nội dung không được để trống", 400);
     }
 
-    // Hanlde upload banner
-    let bannerData = { title: bannerTitle, alt: bannerAlt, image: "" };
-
-    if (req.files && req.files["bannerImage"]) {
-      const result = await uploadToCloudinary(
-        req.files["bannerImage"][0].buffer,
-        "vivuviet/banners",
-      );
-
-      bannerData.image = result.secure_url;
+    if (!(await destinationModel.exists({ _id: destinationId }))) {
+      return errorResponse(res, "Địa điểm không tồn tại", 400);
     }
 
-    let galleryData = [];
-    if (req.files && req.files["galleryImages"]) {
-      const uploadPromises = req.files["galleryImages"].map((file, index) => {
-        const altKey = `galleryAlt_${index}`;
-        const altText = req.body[altKey] || "";
-
-        return uploadToCloudinary(file.buffer, "vivuviet/gallery").then(
-          (res) => ({
-            image: res.secure_url,
-            alt: altText,
-          }),
-        );
-      });
-      galleryData = await Promise.all(uploadPromises);
-    }
-
-    // Save to database
-    const createdBy = req.user._id;
-    const postType = "system";
+    const media = await buildPostMedia(req, { folder: "vivuviet" });
 
     const newPost = await postModel.create({
       destinationId,
-      title,
+      title: title.trim(),
       content,
-      banner: bannerData,
-      gallery: galleryData,
-      postType,
+      banner: media.banner,
+      gallery: media.gallery,
+      postType: "system",
       relatedArticles: [],
       postedDate: postedDate || new Date(),
-      createdBy,
+      createdBy: req.user._id,
       status: "approved",
     });
 
     return successResponse(res, newPost, "Tạo bài viết thành công", 201);
   } catch (error) {
+    console.error("Admin create post error:", error);
     return errorResponse(res, "Lỗi hệ thống khi tạo bài đăng", 500, error);
   }
 };
 
+// Admin sửa được mọi bài (kể cả bài của partner), có thể đổi địa điểm.
 export const updatePost = async (req, res) => {
   try {
-    const { id } = req.params;
-    const {
-      title,
-      content,
-      bannerTitle,
-      bannerAlt,
-      existingGallery, // Danh sách ảnh cũ khách muốn giữ lại (dạng chuỗi JSON)
-      galleryAlts,
-    } = req.body;
+    const post = await postModel.findById(req.params.id);
+    if (!post) return errorResponse(res, "Không tìm thấy bài viết", 404);
 
-    // 1. Kiểm tra bài viết tồn tại
-    const post = await postModel.findById(id);
-    if (!post) {
-      return errorResponse(res, "Không tìm thấy bài viết", 404);
+    const { title, content, destinationId } = req.body;
+    if (
+      destinationId &&
+      !(await destinationModel.exists({ _id: destinationId }))
+    ) {
+      return errorResponse(res, "Địa điểm không tồn tại", 400);
     }
 
-    // 2. Chuẩn bị dữ liệu cập nhật (Loại bỏ hoàn toàn destinationId)
-    let updateData = {
-      title: title || post.title,
-      content: content || post.content,
-    };
+    const before = post.toObject();
+    const media = await buildPostMedia(req, {
+      folder: "vivuviet",
+      current: before,
+    });
 
-    // 3. Xử lý cập nhật Banner (nếu có file mới)
-    if (req.files && req.files["bannerImage"]) {
-      const result = await uploadToCloudinary(
-        req.files["bannerImage"][0].buffer,
-        "vivuviet/banners",
-      );
-      updateData.banner = {
-        title: bannerTitle || post.banner.title,
-        image: result.secure_url,
-        alt: bannerAlt || post.banner.alt,
-      };
-    } else {
-      // Nếu không upload ảnh mới, chỉ cập nhật text của banner
-      updateData.banner = {
-        ...post.banner,
-        title: bannerTitle || post.banner.title,
-        alt: bannerAlt || post.banner.alt,
-      };
-    }
+    if (title?.trim()) post.title = title.trim();
+    if (content?.trim()) post.content = content;
+    if (destinationId) post.destinationId = destinationId;
+    post.banner = media.banner;
+    post.gallery = media.gallery;
 
-    // 4. Xử lý Gallery
-    // Phân tích danh sách ảnh cũ gửi từ FE (những ảnh người dùng không xóa)
-    let updatedGallery = [];
-    if (existingGallery) {
-      updatedGallery = JSON.parse(existingGallery);
-    }
+    await post.save();
+    cleanupReplacedImages(before, media);
 
-    // Upload thêm ảnh mới vào mảng gallery (nếu có)
-    if (req.files && req.files["galleryImages"]) {
-      const newUploads = await Promise.all(
-        req.files["galleryImages"].map((file, index) => {
-          const altText = Array.isArray(galleryAlts)
-            ? galleryAlts[index]
-            : galleryAlts;
-          return uploadToCloudinary(file.buffer, "vivuviet/gallery").then(
-            (res) => ({
-              image: res.secure_url,
-              alt: altText || "",
-            }),
-          );
-        }),
-      );
-      updatedGallery = [...updatedGallery, ...newUploads];
-    }
-
-    updateData.gallery = updatedGallery;
-
-    // 5. Tiến hành cập nhật
-    const updatedPost = await postModel.findByIdAndUpdate(
-      id,
-      { $set: updateData },
-      { new: true, runValidators: true },
-    );
-
-    return successResponse(res, updatedPost, "Cập nhật bài viết thành công");
+    return successResponse(res, post, "Cập nhật bài viết thành công");
   } catch (error) {
     console.error("Update Post Error:", error);
-    return errorResponse(res, "Lỗi khi cập nhật bài viết", 500, error.message);
+    return errorResponse(res, "Lỗi khi cập nhật bài viết", 500, error);
   }
 };
 
 export const deletePost = async (req, res) => {
   try {
-    const { id } = req.params;
-
-    const post = await postModel.findById(id);
+    const post = await postModel.findByIdAndDelete(req.params.id);
     if (!post) {
       return errorResponse(res, "Không tìm thấy bài đăng để xóa", 404);
     }
 
-    const publicIdsToDelete = [];
-
-    if (post.banner?.image) {
-      const bannerId = getPublicIdFromUrl(post.banner.image);
-      if (bannerId) publicIdsToDelete.push(bannerId);
-    }
-
-    if (post.gallery && post.gallery.length > 0) {
-      post.gallery.forEach((item) => {
-        const galleryId = getPublicIdFromUrl(item.image);
-        if (galleryId) publicIdsToDelete.push(galleryId);
-      });
-    }
-
-    if (publicIdsToDelete.length > 0) {
-      await Promise.all(
-        publicIdsToDelete.map((publicId) =>
-          cloudinary.uploader.destroy(publicId),
-        ),
-      );
-    }
-
-    await postModel.findByIdAndDelete(id);
+    await deletePostImages(post);
 
     return successResponse(
       res,
@@ -449,37 +483,53 @@ export const deletePost = async (req, res) => {
       "Đã xóa bài viết và toàn bộ hình ảnh liên quan",
     );
   } catch (error) {
-    console.error(error);
-    return errorResponse(res, "Lỗi khi xóa bài viết", 500, error.message);
+    console.error("Delete post error:", error);
+    return errorResponse(res, "Lỗi khi xóa bài viết", 500, error);
   }
 };
 
+// PATCH /admin/posts/:id/status  { status: approved|rejected, rejectionReason }
 export const updatePostStatus = async (req, res) => {
   try {
-    const { id } = req.params;
-    const { status } = req.body;
-    const validStatuses = ["pending", "approved", "rejected"];
-    if (!validStatuses.includes(status)) {
-      return errorResponse(res, "Trạng thái không hợp lệ", 400);
+    const { status, rejectionReason = "" } = req.body;
+    if (!["approved", "rejected"].includes(status)) {
+      return errorResponse(res, "Trạng thái không hợp lệ (approved hoặc rejected)", 400);
     }
-    const updatedPost = await postModel.findByIdAndUpdate(
-      id,
-      {
-        status: status,
-      },
-      {
-        new: true,
-        runValidators: true,
-      },
+    if (status === "rejected" && rejectionReason.trim().length < 10) {
+      return errorResponse(res, "Lý do từ chối phải có ít nhất 10 ký tự", 400);
+    }
+
+    const post = await postModel.findById(req.params.id);
+    if (!post) return errorResponse(res, "Không tìm thấy bài đăng", 404);
+
+    post.status = status;
+    post.rejectionReason =
+      status === "rejected" ? rejectionReason.trim() : undefined;
+    await post.save();
+
+    // Bài của partner thì báo cho partner biết kết quả
+    if (post.postType === "partner" && post.createdBy) {
+      const isApproved = status === "approved";
+      await createNotificaiton({
+        recipient: post.createdBy,
+        sender: req.user._id,
+        title: isApproved ? "Bài viết đã được duyệt" : "Bài viết bị từ chối",
+        message: isApproved
+          ? `Bài viết "${post.title}" đã được duyệt và hiển thị công khai.`
+          : `Bài viết "${post.title}" bị từ chối. Lý do: ${post.rejectionReason}`,
+        type: isApproved ? "POST_APPROVE" : "POST_REJECT",
+        relatedId: post._id,
+        onModel: "Post",
+      });
+    }
+
+    return successResponse(
+      res,
+      post,
+      status === "approved" ? "Đã phê duyệt bài viết" : "Đã từ chối bài viết",
     );
-    if (!updatedPost) {
-      return errorResponse(res, "Không tìm thấy bài đăng", 404);
-    }
-    const message =
-      status === "approved" ? "Đã phê duyệt bài viết" : "Đã từ chối bài viết";
-    return successResponse(res, updatedPost, message);
   } catch (error) {
-    console.error(error);
+    console.error("Update post status error:", error);
     return errorResponse(res, "Lỗi khi cập nhật trạng thái", 500, error);
   }
 };
@@ -487,7 +537,7 @@ export const updatePostStatus = async (req, res) => {
 // Destinations
 export const getDestinations = async (req, res) => {
   try {
-    const destinations = await destinationModel.find();
+    const destinations = await destinationModel.find().sort({ name: 1 });
     res.status(200).json({ destinations });
   } catch (error) {
     return errorResponse(
@@ -499,19 +549,21 @@ export const getDestinations = async (req, res) => {
   }
 };
 
+// Admin chỉ sửa nội dung hiển thị; `code` là slug trên URL nên không cho đổi.
 export const updateDestination = async (req, res) => {
   try {
-    const { slug } = req.params;
-    const updateData = req.body;
+    const updateData = pickFields(req.body, ["name", "shortDescription", "isActive"]);
+    if (updateData.isActive !== undefined) {
+      updateData.isActive = updateData.isActive === true || updateData.isActive === "true";
+    }
 
-    const updatingDestination = await destinationModel.findOne({ code: slug });
-    if (!updatingDestination)
-      return errorResponse(res, "Địa điểm này không tồn tại", 404);
-    const updatedDestination = await destinationModel.findByIdAndUpdate(
-      updatingDestination._id,
+    const updatedDestination = await destinationModel.findOneAndUpdate(
+      { code: req.params.slug },
       { $set: updateData },
       { new: true, runValidators: true },
     );
+    if (!updatedDestination)
+      return errorResponse(res, "Địa điểm này không tồn tại", 404);
 
     return successResponse(
       res,
@@ -521,9 +573,34 @@ export const updateDestination = async (req, res) => {
   } catch (error) {
     return errorResponse(
       res,
-      "Lỗi hệ thống khi lấy cập nhật thông tin tỉnh thành",
+      "Lỗi hệ thống khi cập nhật thông tin tỉnh thành",
       500,
       error,
     );
+  }
+};
+
+// PUT /admin/destinations/:slug/banner  (multipart: bannerImage)
+export const updateDestinationBanner = async (req, res) => {
+  try {
+    const file = req.file;
+    if (!file) return errorResponse(res, "Vui lòng chọn ảnh banner", 400);
+
+    const destination = await destinationModel.findOne({ code: req.params.slug });
+    if (!destination) return errorResponse(res, "Địa điểm này không tồn tại", 404);
+
+    const result = await uploadToCloudinary(file.buffer, "vivuviet/destinations");
+    const oldBanner = destination.banner;
+    destination.banner = result.secure_url;
+    await destination.save();
+
+    if (oldBanner) {
+      deletePostImages({ banner: { image: oldBanner } }).catch(() => {});
+    }
+
+    return successResponse(res, destination, "Cập nhật ảnh banner thành công");
+  } catch (error) {
+    console.error("Update destination banner error:", error);
+    return errorResponse(res, "Lỗi khi cập nhật ảnh banner", 500, error);
   }
 };

@@ -61,10 +61,11 @@ export const validateServiceUpdate = (req, res, next) => {
 export const validatePartnerUpdate = (req, res, next) => {
     const { status, rejectionReason } = req.body;
 
-    if (!["active", "rejected"].includes(status)) {
+    // active = duyệt, rejected = từ chối hồ sơ, inactive = tạm dừng đối tác đang hoạt động
+    if (!["active", "rejected", "inactive"].includes(status)) {
         return res.status(400).json({
             success: false,
-            message: "Trạng thái không hợp lệ (active hoặc rejected)",
+            message: "Trạng thái không hợp lệ (active, rejected hoặc inactive)",
         });
     }
 

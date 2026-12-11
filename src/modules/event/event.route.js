@@ -9,6 +9,7 @@ import {
     getActiveEvents,
 } from "./event.controller.js";
 import { protect, adminOnly } from "../../middlewares/authMiddleware.js";
+import { upload } from "../../middlewares/uploadMiddleware.js";
 
 const router = Router();
 
@@ -21,8 +22,8 @@ router.get("/", getAllEvents); // Lấy tất cả events, có thể lọc theo 
 router.get("/:id", getEventById); // Lấy chi tiết event
 
 // Admin routes (protected)
-router.post("/", protect, adminOnly, createEvent); // Tạo event mới
-router.put("/:id", protect, adminOnly, updateEvent); // Cập nhật event
+router.post("/", protect, adminOnly, upload.single("image"), createEvent); // Tạo event mới
+router.put("/:id", protect, adminOnly, upload.single("image"), updateEvent); // Cập nhật event
 router.delete("/:id", protect, adminOnly, deleteEvent); // Xóa event (soft delete)
 
 export default router;

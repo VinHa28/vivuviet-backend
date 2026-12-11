@@ -1,6 +1,7 @@
 import multer from "multer";
 import cloudinary from "../config/cloudinaryConfig.js";
 import streamifier from "streamifier";
+import { getPublicIdFromUrl } from "../utils/cloudinary.js";
 
 const storage = multer.memoryStorage();
 
@@ -44,4 +45,41 @@ const deleteFromCloudinary = async (publicId) => {
   }
 };
 
-export { upload, uploadToCloudinary, deleteFromCloudinary };
+// FormData gửi 1 giá trị thì multer trả string, nhiều giá trị thì trả mảng.
+const toArray = (value) =>
+  value === undefined ? [] : Array.isArray(value) ? value : [value];
+
+// Upload ảnh gallery của bài viết; alt lấy theo thứ tự từ field `galleryAlts`.
+const uploadGalleryImages = async (files = [], alts, folderName) => {
+  const altList = toArray(alts);
+  return Promise.all(
+    files.map((file, index) =>
+      uploadToCloudinary(file.buffer, folderName).then((result) => ({
+        image: result.secure_url,
+        alt: altList[index] || "",
+      })),
+    ),
+  );
+};
+
+// Xóa banner + gallery của bài viết trên Cloudinary. Dùng allSettled để
+// một ảnh lỗi (đã bị xóa tay, sai URL...) không chặn việc xóa bài trong DB.
+const deletePostImages = async (post) => {
+  const urls = [post.banner?.image, ...(post.gallery || []).map((g) => g.image)];
+  const publicIds = urls.map(getPublicIdFromUrl).filter(Boolean);
+  const results = await Promise.allSettled(
+    publicIds.map((id) => cloudinary.uploader.destroy(id)),
+  );
+  results
+    .filter((r) => r.status === "rejected")
+    .forEach((r) => console.error("Không xóa được ảnh Cloudinary:", r.reason));
+};
+
+export {
+  upload,
+  uploadToCloudinary,
+  deleteFromCloudinary,
+  toArray,
+  uploadGalleryImages,
+  deletePostImages,
+};
