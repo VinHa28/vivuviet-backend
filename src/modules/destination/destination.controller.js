@@ -37,7 +37,7 @@ export const getPublishedDestinations = async (req, res) => {
     })
       .select("_id slug name shortDescription banner province")
       .populate("province", "code name")
-      .sort({ name: 1 })
+      .sort({ name: 1 }).collation({ locale: "vi" })
       .lean();
 
     return successResponse(res, destinations);

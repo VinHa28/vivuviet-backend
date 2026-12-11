@@ -15,7 +15,7 @@ export const getProvinces = async (req, res) => {
     const [provinces, counts] = await Promise.all([
       Province.find({ isActive: { $ne: false } })
         .select(PROVINCE_FIELDS)
-        .sort({ name: 1 })
+        .sort({ name: 1 }).collation({ locale: "vi" })
         .lean(),
       Destination.aggregate([
         { $match: { status: "published" } },
@@ -62,7 +62,7 @@ export const getProvinceByCode = async (req, res) => {
     const [destinations, posts, recommendedServices] = await Promise.all([
       Destination.find({ province: province._id, status: "published" })
         .select(DESTINATION_SUMMARY_FIELDS)
-        .sort({ name: 1 })
+        .sort({ name: 1 }).collation({ locale: "vi" })
         .lean(),
       postModel
         .find({ province: province._id, status: "approved" })
@@ -97,7 +97,7 @@ export const getProvinceByCode = async (req, res) => {
 /** GET /destinations/active | /destinations/list — mảng thô [{_id, name, code}]. */
 export const legacyGetActiveProvinces = async (req, res) => {
   try {
-    const provinces = await Province.find({ isActive: true }).select("_id name code").sort({ name: 1 });
+    const provinces = await Province.find({ isActive: true }).select("_id name code").sort({ name: 1 }).collation({ locale: "vi" });
     res.status(200).json(provinces);
   } catch (error) {
     console.error(error);

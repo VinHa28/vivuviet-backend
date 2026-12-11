@@ -552,7 +552,7 @@ export const updatePostStatus = async (req, res) => {
 export const getProvinces = async (req, res) => {
   try {
     const [provinces, counts] = await Promise.all([
-      Province.find().sort({ name: 1 }).lean(),
+      Province.find().sort({ name: 1 }).collation({ locale: "vi" }).lean(),
       Destination.aggregate([
         { $group: { _id: "$province", total: { $sum: 1 }, published: { $sum: { $cond: [{ $eq: ["$status", "published"] }, 1, 0] } } } },
       ]),
