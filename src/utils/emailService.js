@@ -1,4 +1,4 @@
-import { transporter } from "../config/emailConfig.js";
+import { sendMail } from "../config/emailConfig.js";
 
 // HTML-escape nội dung người dùng nhập (lý do từ chối) trước khi chèn vào email.
 const escapeHtml = (text = "") =>
@@ -42,7 +42,7 @@ export const sendApprovalEmail = async (
 
       <div style="padding: 40px 30px; background-color: #ffffff;">
         <h2 style="color: #a5190e; margin-top: 0; margin-bottom: 20px; font-size: 20px;">
-          Kính chào ${businessName},
+          Kính chào ${escapeHtml(businessName || "quý đối tác")},
         </h2>
         
         <p style="font-size: 16px; color: #444; line-height: 1.6;">
@@ -101,8 +101,7 @@ export const sendApprovalEmail = async (
     </div>
   `;
 
-  const mailOptions = {
-    from: `"VivuViet Admin" <${process.env.EMAIL_USER}>`,
+  return sendMail({
     to: userEmail,
     subject: isApproved
       ? `[VivuViet] Chúc mừng! Tài khoản đối tác của bạn đã được kích hoạt`
@@ -110,6 +109,5 @@ export const sendApprovalEmail = async (
         ? `[VivuViet] Tài khoản đối tác của bạn đã bị tạm dừng`
         : `[VivuViet] Thông báo về hồ sơ đối tác`,
     html: htmlContent,
-  };
-  return transporter.sendMail(mailOptions);
+  });
 };

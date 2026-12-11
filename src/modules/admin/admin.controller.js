@@ -148,12 +148,20 @@ export const approvePartner = async (req, res) => {
     }
 
     await user.save();
-    sendApprovalEmail(
-      user.email,
-      user.businessName,
-      status,
-      user.rejectionReason,
-    ).catch((err) => console.error("Email error:", err));
+
+    // Trạng thái đã lưu; email lỗi không rollback, chỉ báo lại cho admin.
+    let emailSent = true;
+    try {
+      await sendApprovalEmail(
+        user.email,
+        user.businessName,
+        status,
+        user.rejectionReason,
+      );
+    } catch (err) {
+      emailSent = false;
+      console.error("Email error:", err.message);
+    }
 
     const actionLabel = {
       active: "phê duyệt",
@@ -162,8 +170,15 @@ export const approvePartner = async (req, res) => {
     }[status];
     return successResponse(
       res,
-      { id: user._id, status: user.status, rejectionReason: user.rejectionReason },
-      `Đã ${actionLabel} đối tác thành công`,
+      {
+        id: user._id,
+        status: user.status,
+        rejectionReason: user.rejectionReason,
+        emailSent,
+      },
+      emailSent
+        ? `Đã ${actionLabel} đối tác và gửi email thông báo`
+        : `Đã ${actionLabel} đối tác, nhưng gửi email thông báo thất bại`,
     );
   } catch (error) {
     console.error("Approval error:", error);

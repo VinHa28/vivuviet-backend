@@ -1,7 +1,7 @@
 import "./config/env.js"; // Dòng này phải nằm trên cùng
 import app from "./app.js";
 import connectDB from "./config/db.js";
-import { transporter } from "./config/emailConfig.js";
+import { emailProvider, verifyEmailSetup } from "./config/emailConfig.js";
 import cloudinary from "./config/cloudinaryConfig.js";
 
 const PORT = process.env.PORT || 5000;
@@ -16,13 +16,12 @@ const startServer = async () => {
     const cloudCheck = await cloudinary.api.ping();
     console.log("✅ Cloudinary Ready:", cloudCheck.status);
 
-    // 3. Kiểm tra Email
-    // Không dừng server nếu SMTP lỗi (một số hosting chặn cổng SMTP)
+    // 3. Kiểm tra Email (không dừng server nếu lỗi)
     try {
-      await transporter.verify();
-      console.log("✅ SMTP Ready");
-    } catch (smtpError) {
-      console.warn("⚠️ SMTP chưa sẵn sàng:", smtpError.message);
+      const provider = await verifyEmailSetup();
+      console.log(`✅ Email Ready (${provider})`);
+    } catch (emailError) {
+      console.warn(`⚠️ Email chưa sẵn sàng (${emailProvider()}):`, emailError.message);
     }
 
     // 4. Khởi chạy Server
